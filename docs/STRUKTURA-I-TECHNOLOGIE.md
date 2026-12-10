@@ -261,4 +261,4 @@ npm run preview
 - `docs/DZIALANIE.md` — logika biznesowa
 - `docs/KONTEKST-DLA-AI.md` — instrukcja dla agentów
 - `docs/gaps/` — otwarte luki
-- `Zapis konwersacji.txt` — historia wymagań (może zawierać nieaktualności; priorytet: `docs/`)
+- `docs/LISTA-FUNKCJI.md` — lista funkcji i wymagań (może zawierać nieaktualności; priorytet: `docs/`)

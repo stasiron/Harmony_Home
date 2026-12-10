@@ -211,7 +211,7 @@ Stack: React 19, TanStack Start/Router, Vite, Tailwind, shadcn, Firebase, Nitro�
 
 - `.vercel/output/` — artefakty buildu
 - `routeTree.gen.ts` — generowany
-- `Zapis konwersacji.txt` — historia czatu; przy konflikcie wierz `docs/`
+- `docs/LISTA-FUNKCJI.md` — lista funkcji spisana z rozmów; przy konflikcie wierz pozostałym plikom w `docs/`
 - Duplikaty ścieżek `src\` vs `src/` na Windows — ten sam kod
 
 ---
@@ -241,6 +241,6 @@ Ręcznie: `/chores` (mapa + lista), `/` (PANIC toggle), Ustawienia → strefy, d
 | `docs/STRUKTURA-I-TECHNOLOGIE.md` | Kod, foldery, deploy |
 | `docs/gaps/*.md` | Luki i decyzje produktowe |
 | `docs/ROADMAP.md` | Wizja multi-mieszkań, decyzje, model danych, etapy, kolejność wdrożenia |
-| `Zapis konwersacji.txt` | Archiwum rozmów (może być nieaktualne) |
+| `docs/LISTA-FUNKCJI.md` | Lista funkcji spisana z rozmów (może być nieaktualna) |
 
 **Przy każdej większej zmianie produktowej** — zaktualizuj odpowiedni plik w `docs/` lub `docs/gaps/`.
