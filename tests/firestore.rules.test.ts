@@ -36,6 +36,19 @@ function dbAs(uid: string, token: object = google(uid)) {
   return env.authenticatedContext(uid, token).firestore();
 }
 
+/** Podpięcie własnego profilu tak jak robi to aplikacja (linkOwnProfile) */
+function linkOwn(uid: string, profileId: string, claim = true) {
+  const db = dbAs(uid);
+  const batch = writeBatch(db);
+  batch.update(doc(db, "households", HID, "members", uid), { profileId });
+  if (claim) {
+    batch.update(doc(db, "households", HID, "profiles", profileId), {
+      linkedUid: uid,
+    });
+  }
+  return batch.commit();
+}
+
 beforeAll(async () => {
   env = await initializeTestEnvironment({
     projectId: "demo-harmony-rules",
@@ -212,9 +225,55 @@ describe("kod zaproszenia i własność", () => {
 
   it("domownik wybiera swój profil, ale nie przejmie kolejnego", async () => {
     const ref = doc(dbAs("alice"), "households", HID, "members", "alice");
-    await assertSucceeds(updateDoc(ref, { profileId: "p1" }));
+    await assertSucceeds(linkOwn("alice", "p1"));
     await assertFails(updateDoc(ref, { profileId: "p2" }));
     await assertSucceeds(updateDoc(ref, { profileId: null }));
+  });
+
+  it("profil wybiera się tylko razem z zajęciem wolnego", async () => {
+    // Bez zajęcia profilu — odmowa
+    await assertFails(linkOwn("alice", "p1", false));
+    await assertSucceeds(linkOwn("alice", "p1"));
+    // Profil zajęty przez alice — tablet (domownik) się pod niego nie podepnie
+    await assertFails(linkOwn("tablet", "p1"));
+    await assertFails(linkOwn("tablet", "p1", false));
+    // Cudzej blokady nie zdejmie ani nie nadpisze
+    const asTablet = doc(dbAs("tablet"), "households", HID, "profiles", "p1");
+    await assertFails(updateDoc(asTablet, { linkedUid: null }));
+    await assertFails(updateDoc(asTablet, { linkedUid: "tablet" }));
+    // Zajęcie bez podpięcia we własnym wpisie — odmowa
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "households", HID, "profiles", "p2"), {
+        name: "Bob",
+        heavyDay: false,
+      });
+    });
+    await assertFails(
+      updateDoc(doc(dbAs("tablet"), "households", HID, "profiles", "p2"), {
+        linkedUid: "tablet",
+      }),
+    );
+    // Właściciel zwalnia swój profil, administrator porządkuje każdy
+    await assertSucceeds(
+      updateDoc(doc(dbAs("alice"), "households", HID, "profiles", "p1"), {
+        linkedUid: null,
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(dbAs("admin"), "households", HID, "profiles", "p1"), {
+        linkedUid: "alice",
+      }),
+    );
+  });
+
+  it("dołączając kodem nie da się od razu wybrać profilu", async () => {
+    const ref = doc(dbAs("newbie"), "households", HID, "members", "newbie");
+    await assertFails(
+      setDoc(ref, { role: "member", inviteCode: "CODE1234", profileId: "p1" }),
+    );
+    await assertSucceeds(
+      setDoc(ref, { role: "member", inviteCode: "CODE1234", profileId: null }),
+    );
   });
 
   it("twórca wychodzi dopiero po przekazaniu mieszkania administratorowi", async () => {
@@ -471,11 +530,7 @@ describe("tworzenie i dołączanie", () => {
         role: "admin",
       }),
     );
-    await assertSucceeds(
-      updateDoc(doc(db, "households", HID, "members", "alice"), {
-        profileId: "p1",
-      }),
-    );
+    await assertSucceeds(linkOwn("alice", "p1"));
   });
 
   it("własny wpis: dane konta tylko zgodne z tokenem", async () => {
@@ -1288,7 +1343,7 @@ describe("domknięcia: potwierdzenia, ogłoszenia, dziennik powiadomień", () =>
     await assertFails(updateDoc(ref, { paidBy: "p2" }));
   });
 
-  it("wpłatę częściową na zablokowanym rachunku wpisze domownik, kwoty nie", async () => {
+  it("wpłatę i zatwierdzenie na rachunku wpisze tylko opiekun, płacący albo admin", async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(
         doc(ctx.firestore(), "households", HID, "bills", "2026-11_rent"),
@@ -1305,9 +1360,55 @@ describe("domknięcia: potwierdzenia, ogłoszenia, dziennik powiadomień", () =>
         },
       );
     });
-    const ref = doc(dbAs("alice"), "households", HID, "bills", "2026-11_rent");
-    await assertSucceeds(updateDoc(ref, { payments: { p2: 500 } }));
-    await assertFails(updateDoc(ref, { amount: 100 }));
+    const ref = (uid: string) =>
+      doc(dbAs(uid), "households", HID, "bills", "2026-11_rent");
+    const setProfile = (uid: string, profileId: string | null) =>
+      env.withSecurityRulesDisabled(async (ctx) => {
+        await updateDoc(
+          doc(ctx.firestore(), "households", HID, "members", uid),
+          { profileId },
+        );
+      });
+    // Zwykły domownik (bez profilu, potem p2) — nie
+    await assertFails(updateDoc(ref("alice"), { payments: { p2: 500 } }));
+    await setProfile("alice", "p2");
+    await assertFails(updateDoc(ref("alice"), { payments: { p2: 500 } }));
+    await assertFails(updateDoc(ref("alice"), { confirmed: { p2: "t" } }));
+    // „Oddałem/am” (settled) — tak, kwoty — nie
+    await assertSucceeds(updateDoc(ref("alice"), { settled: { p2: "t" } }));
+    await assertFails(updateDoc(ref("alice"), { amount: 100 }));
+    // Płacący (p1) zatwierdza
+    await setProfile("tablet", "p1");
+    await assertSucceeds(updateDoc(ref("tablet"), { confirmed: { p2: "t" } }));
+    // Opiekun rachunków z ustawień mieszkania
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "households", HID), {
+        billSettings: { types: [], managers: ["p2"] },
+      });
+    });
+    await assertSucceeds(updateDoc(ref("alice"), { payments: { p2: 500 } }));
+    // Administrator
+    await assertSucceeds(updateDoc(ref("admin"), { payments: {} }));
+  });
+
+  it("niezablokowany rachunek: zwykły domownik też nie zatwierdzi wpłaty", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(
+        doc(ctx.firestore(), "households", HID, "bills", "2026-11_net"),
+        {
+          name: "Internet",
+          amount: 100,
+          paidBy: "p1",
+          shares: { p1: 50, p2: 50 },
+          settled: {},
+          createdBy: "alice",
+          locked: false,
+        },
+      );
+    });
+    const ref = doc(dbAs("alice"), "households", HID, "bills", "2026-11_net");
+    await assertFails(updateDoc(ref, { confirmed: { p2: "t" } }));
+    await assertSucceeds(updateDoc(ref, { name: "Światłowód" }));
   });
 
   it("zablokowanego ogłoszenia nie przypnie ani nie usunie ktoś inny", async () => {
@@ -1513,5 +1614,90 @@ describe("widoczność statystyk", () => {
     await setMode("admins");
     await assertFails(read("alice", "mine"));
     await assertSucceeds(read("admin", "theirs"));
+  });
+});
+
+describe("ograniczniki częstotliwości", () => {
+  const report = (id: string) => {
+    const db = dbAs("alice");
+    const batch = writeBatch(db);
+    batch.set(doc(db, "bugReports", id), {
+      description: "x",
+      status: "new",
+      uid: "alice",
+      createdAt: serverTimestamp(),
+    });
+    batch.set(
+      doc(db, "rateLimits", "alice"),
+      { bugReport: serverTimestamp() },
+      { merge: true },
+    );
+    return batch.commit();
+  };
+
+  it("znacznika nie da się wyczyścić, żeby obejść limit", async () => {
+    const ref = doc(dbAs("alice"), "rateLimits", "alice");
+    await assertSucceeds(report("r1"));
+    await assertFails(report("r2"));
+    await assertFails(setDoc(ref, {}));
+    await assertFails(updateDoc(ref, { bugReport: deleteField() }));
+    await assertFails(report("r3"));
+  });
+
+  it("drugi klucz dopisuje się obok pierwszego", async () => {
+    await assertSucceeds(report("r1"));
+    await assertSucceeds(
+      setDoc(
+        doc(dbAs("alice"), "rateLimits", "alice"),
+        { household: serverTimestamp() },
+        { merge: true },
+      ),
+    );
+  });
+});
+
+describe("wspólny kalendarz domu", () => {
+  const settings = {
+    icalUrl: "https://calendar.google.com/calendar/ical/x/private-y/basic.ics",
+    label: "Dom",
+  };
+
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "households", HID, "members", "guest"), {
+        role: "guest",
+      });
+      await setDoc(doc(db, "households", HID, "calendar", "shared"), settings);
+    });
+  });
+
+  it("czytają domownicy i tablet, gość nie", async () => {
+    const ref = (uid: string) =>
+      doc(dbAs(uid), "households", HID, "calendar", "shared");
+    await assertSucceeds(getDoc(ref("alice")));
+    await assertSucceeds(getDoc(ref("tablet")));
+    await assertFails(getDoc(ref("guest")));
+    await assertFails(getDoc(ref("stranger")));
+  });
+
+  it("ustawia tylko administrator", async () => {
+    const ref = (uid: string) =>
+      doc(dbAs(uid), "households", HID, "calendar", "shared");
+    await assertFails(setDoc(ref("alice"), settings));
+    await assertSucceeds(setDoc(ref("admin"), settings));
+  });
+
+  it("linku nie da się wpisać do dokumentu mieszkania, stary wolno usunąć", async () => {
+    const ref = doc(dbAs("admin"), "households", HID);
+    await assertFails(updateDoc(ref, { sharedCalendar: settings }));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "households", HID), {
+        sharedCalendar: settings,
+      });
+    });
+    // Inne pola nadal można zmieniać, a stare pole — usunąć
+    await assertSucceeds(updateDoc(ref, { name: "Nowa" }));
+    await assertSucceeds(updateDoc(ref, { sharedCalendar: deleteField() }));
   });
 });

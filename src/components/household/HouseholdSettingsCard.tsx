@@ -15,6 +15,7 @@ import {
   UserMinus,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ProfileTakenError } from "@/lib/householdSetup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -35,7 +36,7 @@ const NO_PROFILE = "__none__";
 function fail(message: string) {
   return (err: unknown) => {
     console.error(message, err);
-    toast.error(message);
+    toast.error(err instanceof ProfileTakenError ? err.message : message);
   };
 }
 

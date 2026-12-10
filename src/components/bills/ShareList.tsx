@@ -136,16 +136,19 @@ export function ShareList({
                         oddane
                       </span>
                     )}
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="size-7 text-muted-foreground"
-                      onClick={() => onAction(id, "undo")}
-                      aria-label={`Cofnij: ${nameOf(id)}`}
-                      title="Cofnij"
-                    >
-                      <Undo2 className="size-3.5" />
-                    </Button>
+                    {/* Potwierdzoną albo częściową wpłatę cofa płacący lub opiekun (reguły) */}
+                    {((!ok && !payments[id]) || actorIsPayer || managed) && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-7 text-muted-foreground"
+                        onClick={() => onAction(id, "undo")}
+                        aria-label={`Cofnij: ${nameOf(id)}`}
+                        title="Cofnij"
+                      >
+                        <Undo2 className="size-3.5" />
+                      </Button>
+                    )}
                   </>
                 ) : (
                   <Button

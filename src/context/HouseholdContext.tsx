@@ -21,6 +21,9 @@ import {
   deactivateInvite as deactivateInviteDoc,
   deleteHousehold as deleteHouseholdDocs,
   moveLegacyInviteCode,
+  linkOwnProfile,
+  saveSharedCalendar,
+  subscribeSharedCalendar,
   regenerateInvite as regenerateInviteDoc,
   subscribeInvite,
   tokenProviderOf,
@@ -186,6 +189,9 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
   const [members, setMembers] = useState<HouseholdMember[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [inviteDocCode, setInviteDocCode] = useState<string | null>(null);
+  const [calendarDoc, setCalendarDoc] = useState<SharedCalendarSettings | null>(
+    null,
+  );
   const [floorPlan, setFloorPlan] = useState<FloorPlanImage | null>(null);
 
   useEffect(() => {
@@ -318,6 +324,49 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
   }, [householdId, isAdmin, legacyInviteCode]);
   const inviteCode = isAdmin ? (inviteDocCode ?? legacyInviteCode) : null;
   const role: HouseholdRole | null = superAdmin ? "admin" : (me?.role ?? null);
+
+  // Wspólny kalendarz domu (tajny link) — calendar/shared, gość go nie czyta
+  const canReadCalendar = role !== null && role !== "guest";
+  useEffect(() => {
+    setCalendarDoc(null);
+    if (!householdId || !canReadCalendar) return;
+    const unsubscribe = subscribeSharedCalendar(
+      householdId,
+      setCalendarDoc,
+      (err) => console.error("Shared calendar load failed:", err),
+    );
+    return () => unsubscribe?.();
+  }, [householdId, canReadCalendar]);
+
+  // Stare mieszkania: link w dokumencie mieszkania (widzą go goście) — przenieś
+  const legacySharedCalendar = household?.sharedCalendar ?? null;
+  const legacyCalendarKey = legacySharedCalendar
+    ? JSON.stringify(legacySharedCalendar)
+    : null;
+  useEffect(() => {
+    if (!householdId || !isAdmin || !legacySharedCalendar) return;
+    // Nowy zapis (jeśli jest) wygrywa — stare pole tylko sprzątamy
+    void saveSharedCalendar(
+      householdId,
+      calendarDoc ?? legacySharedCalendar,
+      true,
+    ).catch((err) => console.error("Shared calendar move failed:", err));
+    // calendarDoc celowo poza zależnościami — przenosimy raz, przy starym polu
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [householdId, isAdmin, legacyCalendarKey]);
+
+  const householdView = useMemo<HouseholdMeta | null>(
+    () =>
+      household
+        ? {
+            ...household,
+            sharedCalendar: canReadCalendar
+              ? (calendarDoc ?? household.sharedCalendar ?? null)
+              : null,
+          }
+        : null,
+    [household, calendarDoc, canReadCalendar],
+  );
   const canWrite = role !== "guest";
   const stats = statsAccess(household?.statsVisibility, role);
 
@@ -418,11 +467,13 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
 
   const setSharedCalendar = useCallback(
     async (settings: SharedCalendarSettings | null) => {
-      await updateHouseholdMeta(requireHousehold(), {
-        sharedCalendar: settings,
-      });
+      await saveSharedCalendar(
+        requireHousehold(),
+        settings,
+        Boolean(household?.sharedCalendar),
+      );
     },
-    [requireHousehold],
+    [requireHousehold, household?.sharedCalendar],
   );
 
   const setChoreWeights = useCallback(
@@ -495,9 +546,15 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
 
   const linkProfile = useCallback(
     async (profileId: string | null) => {
-      await updateMember(requireHousehold(), requireUser().uid, { profileId });
+      await linkOwnProfile(
+        requireHousehold(),
+        requireUser().uid,
+        me?.profileId ?? null,
+        profileId,
+        isAdmin,
+      );
     },
-    [requireHousehold, requireUser],
+    [requireHousehold, requireUser, me?.profileId, isAdmin],
   );
 
   const setMemberRole = useCallback(
@@ -559,7 +616,7 @@ export function HouseholdProvider({ children }: { children: ReactNode }) {
     enterHousehold,
     memberships: memberships ?? [],
     householdId: status === "ready" ? householdId : null,
-    household,
+    household: householdView,
     members,
     me,
     role,

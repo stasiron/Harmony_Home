@@ -122,6 +122,8 @@ export interface User extends ItemMeta {
   color: string; // tailwind-compatible token (e.g. "chart-1")
   active: boolean;
   heavyDay: boolean;
+  /** Konto, które „zajęło” ten profil (reguły: nikt nie podepnie się pod cudzy) */
+  linkedUid?: string | null;
 }
 
 export interface Task extends ItemMeta, TurnRotation {

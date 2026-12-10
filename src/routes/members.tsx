@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { ProfileTakenError } from "@/lib/householdSetup";
 import { useApp } from "@/context/AppContext";
 import { useHousehold } from "@/context/HouseholdContext";
 import { Shell } from "@/components/Shell";
@@ -118,7 +119,7 @@ function AccountChip({
 function fail(message: string) {
   return (err: unknown) => {
     console.error(message, err);
-    toast.error(message);
+    toast.error(err instanceof ProfileTakenError ? err.message : message);
   };
 }
 

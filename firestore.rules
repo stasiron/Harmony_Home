@@ -93,10 +93,14 @@ service cloud.firestore {
     }
 
     match /rateLimits/{uid} {
+      // Znacznik: nowy = „teraz” albo bez zmian. Raz zapisanego nie da się
+      // usunąć (np. setDoc({})) — inaczej limit można było obejść.
       function stampOk(key) {
-        return !(key in request.resource.data)
-          || request.resource.data[key] == request.time
-          || (resource != null && resource.data.get(key, null) == request.resource.data[key]);
+        return (key in request.resource.data
+            && (request.resource.data[key] == request.time
+              || (resource != null && resource.data.get(key, null) == request.resource.data[key])))
+          || (!(key in request.resource.data)
+            && (resource == null || !(key in resource.data)));
       }
 
       allow read: if signedIn() && request.auth.uid == uid;
@@ -181,11 +185,15 @@ service cloud.firestore {
       // PANIC (goście) włącza każdy domownik — tylko to jedno pole.
       // Kod zaproszenia nie mieszka już w tym dokumencie (czytają go goście) —
       // dozwolone jest tylko jego usunięcie (przeniesienie do admin/invite).
+      // Tajny link kalendarza domu też już nie mieszka w tym dokumencie —
+      // households/{hid}/calendar/shared (goście go nie czytają)
       allow update: if (isAdmin(hid)
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerId'])
             || ownerChangeOk())
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['inviteCode'])
-            || !('inviteCode' in request.resource.data)))
+            || !('inviteCode' in request.resource.data))
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['sharedCalendar'])
+            || !('sharedCalendar' in request.resource.data)))
         || (canWrite(hid) && changedOnly(['panic']));
       // Usuwa twórca albo administrator ogólny
       allow delete: if isSuperAdmin() || resource.data.ownerId == request.auth.uid;
@@ -194,6 +202,13 @@ service cloud.firestore {
       // widzą, więc nie dołączą ponownie jako domownik)
       match /admin/{docId} {
         allow read, write: if isAdmin(hid);
+      }
+
+      // Wspólny kalendarz domu (tajny link iCal) — domownicy i tablet,
+      // bez gości; ustawia administrator
+      match /calendar/{docId} {
+        allow read: if canRead(hid, 'calendar');
+        allow write: if isAdmin(hid);
       }
 
       match /members/{uid} {
@@ -231,6 +246,8 @@ service cloud.firestore {
           || (((request.resource.data.role == 'member' && hasAccount())
               || (request.resource.data.role == 'device' && !hasAccount()))
             && verifiedOrDevice()
+            // Profil wybiera się dopiero po dołączeniu (profileChangeOk)
+            && request.resource.data.get('profileId', null) == null
             && request.resource.data.inviteCode is string
             && exists(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode))
             && get(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode)).data.householdId == hid)
@@ -254,11 +271,15 @@ service cloud.firestore {
         }
 
         // Swój profil wybierasz sam tylko, gdy nie masz żadnego (albo go
-        // odpinasz) — przejęcie cudzego profilu zmienia już administrator
+        // odpinasz) — przejęcie cudzego profilu zmienia już administrator.
+        // Wybrany profil musi być po zapisie „zajęty” przez Ciebie
+        // (profiles/{id}.linkedUid) — nikt nie podepnie się pod cudzy.
         function profileChangeOk() {
           return !memberChanged().hasAny(['profileId'])
-            || resource.data.get('profileId', null) == null
-            || request.resource.data.profileId == null;
+            || request.resource.data.profileId == null
+            || (resource.data.get('profileId', null) == null
+              && getAfter(/databases/$(database)/documents/households/$(hid)/profiles/$(request.resource.data.profileId))
+                .data.get('linkedUid', null) == request.auth.uid);
         }
 
         function selfUpdateOk() {
@@ -313,9 +334,21 @@ service cloud.firestore {
       // Domownicy (też bez konta) — lista osób mieszkania
       match /profiles/{profileId} {
         allow read: if isMember(hid);
+        // linkedUid — konto, które „zajęło” profil. Domownik zajmuje wolny
+        // profil razem z podpięciem go we własnym wpisie (ten sam batch)
+        // albo zwalnia własny. Resztę porządkuje administrator.
+        function claimOk() {
+          let before = resource.data.get('linkedUid', null);
+          let after = request.resource.data.get('linkedUid', null);
+          return changedOnly(['linkedUid'])
+            && ((before == null && after == request.auth.uid
+                && getAfter(memberPath(hid)).data.get('profileId', null) == profileId)
+              || (before == request.auth.uid && after == null));
+        }
+
         allow create, delete: if isAdmin(hid);
         allow update: if isAdmin(hid)
-          || (canWrite(hid) && changedOnly(['heavyDay']));
+          || (canWrite(hid) && (changedOnly(['heavyDay']) || claimOk()));
       }
 
       match /assets/{assetId} {
@@ -451,9 +484,32 @@ service cloud.firestore {
           && (!willBeLocked() || hasAccount());
 
         // Urządzenie poza kuchnią zmienia tylko pola odhaczania i zużycia
+        // Rachunki: zatwierdzenie wpłaty (confirmed) i kwotę wpłaty (payments)
+        // zmienia tylko administrator, opiekun rachunków (billSettings.managers)
+        // albo płacący za rachunek. „Oddałem/am” (settled) — każdy domownik.
+        function myProfile() {
+          return get(memberPath(hid)).data.get('profileId', null);
+        }
+
+        function billSettler() {
+          return isAdmin(hid)
+            || (myProfile() != null
+              && (myProfile() == resource.data.get('paidBy', null)
+                || myProfile() in get(householdPath(hid)).data
+                  .get('billSettings', {}).get('managers', [])));
+        }
+
+        function billSettleOk() {
+          return collection != 'bills'
+            || !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['confirmed', 'payments'])
+            || billSettler();
+        }
+
         allow update: if lockable() && canWrite(hid)
           && request.resource.data.get('createdBy', null) == resource.data.get('createdBy', null)
           && lockChangeAllowed()
+          && billSettleOk()
           && ((canEdit() && (!isDevice(hid) || deviceKitchen())) || progressOnly());
 
         allow delete: if lockable() && canWrite(hid) && canEdit()

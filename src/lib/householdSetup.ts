@@ -440,6 +440,7 @@ export async function deleteHousehold(
     await addAll(`private/${uid}/${name}`);
   }
   writes.push({ kind: "delete", path: [...base, "admin", "invite"] });
+  writes.push({ kind: "delete", path: [...base, "calendar", "shared"] });
   await commitWrites(db, writes);
   if (inviteCode) {
     await deleteDoc(doc(db, "invites", inviteCode)).catch(() => undefined);
@@ -699,7 +700,6 @@ export async function updateHouseholdMeta(
       | "floorPlan"
       | "cover"
       | "weatherLocation"
-      | "sharedCalendar"
       | "choreWeights"
       | "statsVisibility"
       | "billSettings"
@@ -747,6 +747,148 @@ export async function updateMember(
     doc(requireDb(), "households", householdId, "members", uid),
     patch,
   );
+}
+
+// ─── Profil domownika ↔ konto ──────────────────────────────────────────────
+
+export class ProfileTakenError extends Error {
+  constructor() {
+    super(
+      "Ten domownik jest już połączony z innym kontem. Poproś administratora.",
+    );
+    this.name = "ProfileTakenError";
+  }
+}
+
+function profileRef(householdId: string, profileId: string) {
+  return doc(requireDb(), "households", householdId, "profiles", profileId);
+}
+
+/**
+ * Własny profil: wpis członkostwa + „zajęty przez” w profilu (linkedUid) w
+ * jednym batchu — reguły wpuszczają tylko na wolny albo własny profil.
+ * Administrator może podpiąć się także pod zajęty.
+ */
+export async function linkOwnProfile(
+  householdId: string,
+  uid: string,
+  previous: string | null,
+  next: string | null,
+  isAdmin: boolean,
+) {
+  guardWriteBudget();
+  const db = requireDb();
+  const batch = writeBatch(db);
+  batch.update(doc(db, "households", householdId, "members", uid), {
+    profileId: next,
+  });
+  if (previous && previous !== next) {
+    const prev = await getDoc(profileRef(householdId, previous)).catch(
+      () => null,
+    );
+    if (prev?.data()?.linkedUid === uid) {
+      batch.update(profileRef(householdId, previous), { linkedUid: null });
+    }
+  }
+  if (next && next !== previous) {
+    const snap = await getDoc(profileRef(householdId, next));
+    const owner = snap.data()?.linkedUid;
+    if (typeof owner !== "string" || !owner) {
+      batch.update(profileRef(householdId, next), { linkedUid: uid });
+    } else if (owner !== uid && !isAdmin) {
+      throw new ProfileTakenError();
+    }
+  }
+  await batch.commit();
+}
+
+/**
+ * Kto powinien „zajmować” każdy profil (linkedUid): obecny, jeśli nadal jest
+ * podpięty, inaczej pierwsze podpięte konto, inaczej nikt. Zwraca zmiany.
+ */
+export function profileClaimFixes(
+  profiles: readonly { id: string; linkedUid?: string | null }[],
+  members: readonly Pick<HouseholdMember, "uid" | "profileId">[],
+): { profileId: string; linkedUid: string | null }[] {
+  const fixes: { profileId: string; linkedUid: string | null }[] = [];
+  for (const profile of profiles) {
+    const current = profile.linkedUid || null;
+    const linked = members.filter((m) => m.profileId === profile.id);
+    const keep = current && linked.some((m) => m.uid === current);
+    const desired = keep ? current : (linked[0]?.uid ?? null);
+    if (desired !== current) {
+      fixes.push({ profileId: profile.id, linkedUid: desired });
+    }
+  }
+  return fixes;
+}
+
+export async function writeProfileClaims(
+  householdId: string,
+  fixes: readonly { profileId: string; linkedUid: string | null }[],
+) {
+  if (fixes.length === 0) return;
+  guardWriteBudget();
+  const batch = writeBatch(requireDb());
+  for (const fix of fixes) {
+    batch.update(profileRef(householdId, fix.profileId), {
+      linkedUid: fix.linkedUid,
+    });
+  }
+  await batch.commit();
+}
+
+// ─── Wspólny kalendarz domu ────────────────────────────────────────────────
+
+/**
+ * Tajny link iCal domu — `households/{id}/calendar/shared`. Czytają go
+ * domownicy i tablet, goście nie (wcześniej leżał w dokumencie mieszkania).
+ */
+function sharedCalendarRef(householdId: string) {
+  return doc(requireDb(), "households", householdId, "calendar", "shared");
+}
+
+export function parseSharedCalendar(
+  value: unknown,
+): SharedCalendarSettings | null {
+  return value &&
+    typeof value === "object" &&
+    typeof (value as SharedCalendarSettings).icalUrl === "string"
+    ? (value as SharedCalendarSettings)
+    : null;
+}
+
+export function subscribeSharedCalendar(
+  householdId: string,
+  onData: (settings: SharedCalendarSettings | null) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe | null {
+  const db = getFirestoreDb();
+  if (!db) return null;
+  return onSnapshot(
+    doc(db, "households", householdId, "calendar", "shared"),
+    (snap) => onData(parseSharedCalendar(snap.data())),
+    (err) => onError?.(err),
+  );
+}
+
+/** Zapis ustawienia (null = wyłącz); stare pole w mieszkaniu znika */
+export async function saveSharedCalendar(
+  householdId: string,
+  settings: SharedCalendarSettings | null,
+  clearLegacy: boolean,
+) {
+  guardWriteBudget();
+  const db = requireDb();
+  const batch = writeBatch(db);
+  if (settings) batch.set(sharedCalendarRef(householdId), settings);
+  else batch.delete(sharedCalendarRef(householdId));
+  if (clearLegacy) {
+    batch.update(doc(db, "households", householdId), {
+      sharedCalendar: deleteField(),
+    });
+  }
+  await batch.commit();
 }
 
 export async function removeMember(householdId: string, uid: string) {

@@ -587,7 +587,10 @@ export function markShare<
     return withoutPayment({ ...item, settled, confirmed }, person);
   }
   settled[person] ??= at;
-  if (action !== "paid") confirmed[person] = at;
+  // „Oddałem/am” nie rusza wpłat częściowych — wpisuje je tylko opiekun
+  // (reguły), zamykane są dopiero przy zatwierdzeniu
+  if (action === "paid") return { ...item, settled, confirmed };
+  confirmed[person] = at;
   return withoutPayment({ ...item, settled, confirmed }, person);
 }
 

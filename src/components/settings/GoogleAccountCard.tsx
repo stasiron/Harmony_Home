@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { LogIn, LogOut } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -110,8 +111,18 @@ export function GoogleAccountCard() {
         <div className="mt-5 space-y-2 border-t border-border pt-4">
           <p className="text-sm font-medium">Kim jesteś w tym mieszkaniu</p>
           <Select
-            value={myProfileId ?? undefined}
-            onValueChange={(profileId) => void linkProfile(profileId)}
+            // "" zamiast undefined — po odmowie wybór wraca do zapisanego
+            value={myProfileId ?? ""}
+            onValueChange={(profileId) =>
+              void linkProfile(profileId).catch((err: unknown) => {
+                console.error("Profile link failed:", err);
+                toast.error(
+                  err instanceof Error && err.name === "ProfileTakenError"
+                    ? err.message
+                    : "Nie udało się wybrać domownika.",
+                );
+              })
+            }
           >
             <SelectTrigger className="w-full sm:w-[220px]">
               <SelectValue placeholder="Wybierz domownika" />

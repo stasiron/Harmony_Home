@@ -9,7 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { setHouseholdPanic } from "@/lib/householdSetup";
+import {
+  profileClaimFixes,
+  setHouseholdPanic,
+  writeProfileClaims,
+} from "@/lib/householdSetup";
 import { GUEST_LEAD_HOURS, GUEST_TAIL_HOURS } from "@/config/guests";
 import { toast } from "sonner";
 import { useHousehold } from "@/context/HouseholdContext";
@@ -394,7 +398,7 @@ const PANIC_MAX_MS = 6 * 60 * 60 * 1000;
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const { syncUser } = useAuth();
-  const { householdId, household } = useHousehold();
+  const { householdId, household, members, me, isAdmin } = useHousehold();
   const uid = syncUser?.uid ?? null;
   // Prywatne obowiązki / zadania / todo — tylko z kontem (decyzja 1)
   const privateOwner = syncUser && !syncUser.isAnonymous ? syncUser.uid : null;
@@ -406,6 +410,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     uid,
     sort: byCreatedAt("asc"),
   });
+
+  // Profil „zajęty” przez konto (linkedUid) — reguły wpuszczają domownika
+  // tylko na wolny profil. Starsze profile pola nie mają: domownik zajmuje
+  // swój, administrator porządkuje wszystkie (także po usuniętych kontach).
+  const claimFixes = useMemo(() => {
+    if (!householdId || !me) return [];
+    const fixes = profileClaimFixes(users, members);
+    if (isAdmin) return fixes;
+    const mine = users.find((u) => u.id === me.profileId);
+    return mine && !mine.linkedUid
+      ? [{ profileId: mine.id, linkedUid: me.uid }]
+      : [];
+  }, [householdId, me, isAdmin, users, members]);
+  const claimKey = JSON.stringify(claimFixes);
+  useEffect(() => {
+    if (!householdId || claimFixes.length === 0) return;
+    // Chwila zwłoki: wpis członkostwa i profil przychodzą osobnymi migawkami
+    const timer = setTimeout(() => {
+      void writeProfileClaims(householdId, claimFixes).catch((err) =>
+        console.error("Profile claim sync failed:", err),
+      );
+    }, 3000);
+    return () => clearTimeout(timer);
+    // claimKey niesie treść claimFixes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [householdId, claimKey]);
+
   const [tasks, setTasks] = useVisibilityList<Task>({
     householdId,
     name: "chores",
